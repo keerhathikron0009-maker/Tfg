@@ -1,0 +1,159 @@
+--// Services
+local Players = game:GetService("Players")
+local Workspace = game:GetService("Workspace")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+
+--// Variables
+local LocalPlayer = Players.LocalPlayer
+local Camera = Workspace.CurrentCamera
+
+--// Configuration
+local FOV_ANGLE = 90
+local IsAiming = false
+local THEME_COLOR = Color3.fromRGB(162, 0, 255) -- สีม่วง (Purple) สำหรับวงกลม FOV และกล่อง ESP
+
+--// Tables
+local ESP_Objects = {}
+
+--// FOV Circle Setup (Centered & Static)
+local FOVCircle = Drawing.new("Circle")
+FOVCircle.Visible = true
+FOVCircle.Thickness = 1.5
+FOVCircle.Color = THEME_COLOR
+FOVCircle.Filled = false
+FOVCircle.Transparency = 0.7
+
+--// Update FOV Position & Radius (Always Centered)
+local function UpdateFOVCircle()
+	local ScreenSize = Camera.ViewportSize
+	local CenterPosition = Vector2.new(ScreenSize.X / 2, ScreenSize.Y / 2)
+	
+	local Radians = math.rad(FOV_ANGLE / 2)
+	local RadiusInPixels = math.tan(Radians) * (ScreenSize.X / (2 * math.tan(math.rad(Camera.FieldOfView / 2))))
+	
+	FOVCircle.Position = CenterPosition
+	FOVCircle.Radius = RadiusInPixels
+	FOVCircle.Visible = true
+end
+
+--// Create Purple Box ESP Elements
+local function CreateESP(player)
+	if ESP_Objects[player] then return end
+
+	local Box = Drawing.new("Square")
+	Box.Visible = false
+	Box.Color = THEME_COLOR
+	Box.Thickness = 1.5
+	Box.Filled = false
+
+	ESP_Objects[player] = {Box = Box}
+end
+
+--// Clear ESP Elements when Player Leaves
+local function RemoveESP(player)
+	if ESP_Objects[player] then
+		ESP_Objects[player].Box:Remove()
+		ESP_Objects[player] = nil
+	end
+end
+
+--// Initialize ESP Listeners for All Players
+for _, player in ipairs(Players:GetPlayers()) do
+	if player ~= LocalPlayer then CreateESP(player) end
+end
+Players.PlayerAdded:Connect(function(player)
+	if player ~= LocalPlayer then CreateESP(player) end
+end)
+Players.PlayerRemoving:Connect(RemoveESP)
+
+--// Render 2D Box ESP for Everyone
+local function UpdateESP()
+	for player, esp in pairs(ESP_Objects) do
+		if player.Character and player.Character:FindFirstChild("HumanoidRootPart") and player.Character:FindFirstChildOfClass("Humanoid") and player.Character.Humanoid.Health > 0 then
+			local HRP = player.Character.HumanoidRootPart
+			local ScreenPosition, OnScreen = Camera:WorldToViewportPoint(HRP.Position)
+
+			if OnScreen then
+				-- คำนวณขนาดของกล่อง ESP ตามระยะห่างลึกบนแกน Z
+				local Scale = 1 / (ScreenPosition.Z * math.tan(math.rad(Camera.FieldOfView / 2))) * 1000
+				local BoxWidth = 3.5 * Scale
+				local BoxHeight = 5.0 * Scale
+
+				-- อัปเดตพิกัดและขนาดของกรอบสี่เหลี่ยมสีม่วงบนหน้าจอ
+				esp.Box.Size = Vector2.new(BoxWidth, BoxHeight)
+				esp.Box.Position = Vector2.new(ScreenPosition.X - BoxWidth / 2, ScreenPosition.Y - BoxHeight / 2)
+				esp.Box.Visible = true
+			else
+				esp.Box.Visible = false
+			end
+		else
+			esp.Box.Visible = false
+		end
+	end
+end
+
+--// Core Target Finder (Finds 1 target closest to center inside FOV 90)
+local function GetClosestTarget()
+	local TargetHead = nil
+	local ShortestDistance = math.huge
+	local ScreenSize = Camera.ViewportSize
+	local CenterPosition = Vector2.new(ScreenSize.X / 2, ScreenSize.Y / 2)
+
+	local Radians = math.rad(FOV_ANGLE / 2)
+	local CalculatedRadius = math.tan(Radians) * (ScreenSize.X / (2 * math.tan(math.rad(Camera.FieldOfView / 2))))
+
+	for _, player in ipairs(Players:GetPlayers()) do
+		if player ~= LocalPlayer and player.Character and player.Character:FindFirstChild("Head") and player.Character:FindFirstChildOfClass("Humanoid") and player.Character.Humanoid.Health > 0 then
+			
+			local Head = player.Character.Head
+			local ScreenPosition, OnScreen = Camera:WorldToViewportPoint(Head.Position)
+
+			if OnScreen then
+				-- คำนวณระยะห่างทางพิกเซลจากจุดหัวถึงกึ่งกลางเป้าจอ
+				local VectorDistance = (Vector2.new(ScreenPosition.X, ScreenPosition.Y) - CenterPosition).Magnitude
+				
+				-- ตรวจสอบขอบเขตเชิงมุม 90 องศาจริงเทียบกับทิศทางกล้อง
+				local DirectionToTarget = (Head.Position - Camera.CFrame.Position).Unit
+				local CameraDirection = Camera.CFrame.LookVector
+				local Angle = math.acos(CameraDirection:Dot(DirectionToTarget)) * (180 / math.pi)
+
+				if Angle <= (FOV_ANGLE / 2) and VectorDistance <= CalculatedRadius then
+					if VectorDistance < ShortestDistance then
+						ShortestDistance = VectorDistance
+						TargetHead = Head
+					end
+				end
+			end
+		end
+	end
+	return TargetHead
+end
+
+--// Main Render Loop
+RunService.RenderStepped:Connect(function()
+	UpdateFOVCircle()
+	UpdateESP()
+	
+	if IsAiming then
+		local Target = GetClosestTarget()
+		if Target then
+			-- 100% Instant Hard Lockติดหัวเป้าหมายในเฟรมเดียว
+			Camera.CFrame = CFrame.new(Camera.CFrame.Position, Target.Position)
+		end
+	end
+end)
+
+--// Input Handling (Hold Right-Click to Target Lock)
+UserInputService.InputBegan:Connect(function(input, gameProcessed)
+	if gameProcessed then return end
+	if input.UserInputType == Enum.UserInputType.MouseButton2 then
+		IsAiming = true
+	end
+end)
+
+UserInputService.InputEnded:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton2 then
+		IsAiming = false
+	end
+end)
